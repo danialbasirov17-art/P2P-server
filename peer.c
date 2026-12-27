@@ -59,7 +59,7 @@ static void update_peer_interest(int epfd, PeerClient *client) {
     memset(&ev, 0, sizeof(ev));
     ev.data.ptr = client;
     ev.events = EPOLLRDHUP;
-    if(!client->tls_ready)ev.events|=client->tls_want==2?EPOLLOUT:EPOLLIN;
+    if (!client->tls_ready) ev.events|=client->tls_want==2?EPOLLOUT:EPOLLIN;
     else if(client->tls_pending!=0)ev.events|=client->tls_want==2?EPOLLOUT:EPOLLIN;
     else if (client->output_pos < client->output_len || client->remaining > 0)
         ev.events |= EPOLLOUT;
@@ -80,8 +80,7 @@ static int prepare_piece(PeerClient *client, const char *share_dir) {
     name = strtok_r(NULL, " \t", &save);
     number = strtok_r(NULL, " \t", &save);
     extra = strtok_r(NULL, " \t", &save);
-    if (!cmd || strcmp(cmd,"PIECE") != 0 || !name || !number || extra ||
-        !p2p_valid_name(name) || p2p_parse_u64(number,&index)!=0 ||
+    if (!cmd || strcmp(cmd,"PIECE") != 0 || !name || !number || extra || !p2p_valid_name(name) || p2p_parse_u64(number,&index)!=0 ||
         join_path(path,sizeof(path),share_dir,name)!=0) goto error;
     client->file_fd = open(path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
     if (client->file_fd < 0 || fstat(client->file_fd,&st)!=0 || !S_ISREG(st.st_mode)) goto error;
@@ -114,112 +113,230 @@ static void close_peer_client(int epfd, PeerClient *client) {
     free(client);
 }
 
+// цикл как у трекера
 static int peer_server(const char *share_dir, uint16_t port, SSL_CTX *tls_ctx) {
     int listener=p2p_listen(port,512), epfd;
     struct epoll_event ev, events[PEER_EVENTS];
-    if (listener<0) { perror("peer listen"); return -1; }
+    if (listener<0) { 
+        perror("peer listen"); 
+        return -1; 
+    }
     epfd=epoll_create1(EPOLL_CLOEXEC);
-    if (epfd<0) { perror("epoll_create1"); close(listener); return -1; }
-    memset(&ev,0,sizeof(ev)); ev.events=EPOLLIN; ev.data.fd=listener;
-    if (epoll_ctl(epfd,EPOLL_CTL_ADD,listener,&ev)!=0) { perror("epoll_ctl"); close(epfd); close(listener); return -1; }
+    if (epfd<0) { 
+        perror("epoll_create1"); 
+        close(listener); 
+        return -1; 
+    }
+    memset(&ev,0,sizeof(ev)); 
+    ev.events=EPOLLIN; 
+    ev.data.fd=listener;
+    if (epoll_ctl(epfd,EPOLL_CTL_ADD,listener,&ev)!=0) { 
+        perror("epoll_ctl"); 
+        close(epfd); 
+        close(listener); 
+        return -1; 
+    }
     (void)signal(SIGPIPE,SIG_IGN);
     fprintf(stderr,"peer listening on 0.0.0.0:%u (epoll)\n",(unsigned)port);
     for (;;) {
         int n=epoll_wait(epfd,events,PEER_EVENTS,-1),i;
-        if (n<0) { if(errno==EINTR)continue; perror("epoll_wait"); break; }
-        for(i=0;i<n;++i) {
+        if (n<0) { 
+            if(errno==EINTR) continue; 
+            perror("epoll_wait"); 
+            break; 
+        }
+        for (i=0; i<n;++i) {
             if(events[i].data.fd==listener) {
                 for(;;) {
                     int fd=accept4(listener,NULL,NULL,SOCK_NONBLOCK|SOCK_CLOEXEC);
                     PeerClient *c;
-                    if(fd<0){if(errno==EINTR)continue;break;}
-                    c=calloc(1,sizeof(*c)); if(!c){close(fd);continue;}
+                    if(fd<0) {
+                        if(errno==EINTR) continue;
+                        break;
+                    }
+                    c=calloc(1,sizeof(*c)); 
+                    if(!c){
+                        close(fd);
+                        continue;
+                    }
                     c->ssl=p2p_tls_server_session(tls_ctx,fd);
-                    if(c->ssl==NULL){close(fd);free(c);continue;}
+                    if(c->ssl==NULL){
+                        close(fd);
+                        free(c);
+                        continue;
+                    }
                     c->tls_want=1;
-                    c->fd=fd;c->file_fd=-1;
-                    memset(&ev,0,sizeof(ev));ev.events=EPOLLIN|EPOLLRDHUP;ev.data.ptr=c;
-                    if(epoll_ctl(epfd,EPOLL_CTL_ADD,fd,&ev)!=0){close(fd);free(c);}
+                    c->fd=fd;
+                    c->file_fd=-1;
+                    memset(&ev,0,sizeof(ev)); 
+                    ev.events=EPOLLIN|EPOLLRDHUP;
+                    ev.data.ptr=c;
+                    if(epoll_ctl(epfd,EPOLL_CTL_ADD,fd,&ev)!=0){
+                        close(fd);
+                        free(c);
+                    }
                 }
                 continue;
             }
             {
-                PeerClient *c=events[i].data.ptr; int dead=0;
-                if(events[i].events&(EPOLLERR|EPOLLHUP|EPOLLRDHUP))dead=1;
-                if(!dead&&!c->tls_ready){int hs=p2p_tls_handshake(c->ssl,1,&c->tls_want);
-                    if(hs<0)dead=1;else if(hs==1){c->tls_ready=1;c->tls_want=0;}
-                    if(!dead&&!c->tls_ready){update_peer_interest(epfd,c);continue;}}
-                if(!dead&&(events[i].events&EPOLLIN)&&(c->tls_pending!=2||c->tls_want==1)) {
+                PeerClient *c=events[i].data.ptr; 
+                int dead=0;
+                if(events[i].events&(EPOLLERR|EPOLLHUP|EPOLLRDHUP)) dead=1;
+                if(!dead&&!c->tls_ready){
+                    int hs=p2p_tls_handshake(c->ssl,1,&c->tls_want);
+                    if(hs<0) dead=1;
+                    else if(hs==1){
+                        c->tls_ready=1;
+                        c->tls_want=0;
+                    }
+                    if(!dead && !c->tls_ready){
+                        update_peer_interest(epfd,c);
+                        continue;
+                    }}
+                if(!dead && (events[i].events&EPOLLIN) && (c->tls_pending!=2||c->tls_want==1)) {
                     for(;;) {
-                        char b[1024];ssize_t got=p2p_tls_read(c->ssl,b,sizeof(b),&c->tls_want);size_t j;
-                        if(got==-2){c->tls_pending=1;break;}if(got>0)c->tls_pending=0;
-                        if(got==0){dead=1;break;}
-                        if(got<0){dead=1;break;}
-                        for(j=0;j<(size_t)got;++j) {
-                            if(b[j]=='\n') { (void)prepare_piece(c,share_dir); c->input_len=0; break; }
-                            if(b[j]!='\r') { if(c->input_len>=P2P_MAX_LINE){dead=1;break;} c->input[c->input_len++]=b[j]; }
+                        char b[1024];
+                        ssize_t got=p2p_tls_read(c->ssl,b,sizeof(b),&c->tls_want);
+                        size_t j;
+                        if(got==-2){
+                            c->tls_pending=1;
+                            break;
                         }
-                        if(c->output_len>c->output_pos||c->remaining>0)break;
+                        if(got>0) c->tls_pending=0;
+                        if(got==0){
+                            dead=1;
+                            break;
+                        }
+                        if(got<0){
+                            dead=1;
+                            break;
+                        }
+                        for(j=0; j<(size_t)got; ++j) {
+                            if(b[j]=='\n') { 
+                                (void)prepare_piece(c,share_dir);
+                                c->input_len=0; 
+                                break;
+                            }
+                            if(b[j]!='\r') { 
+                                if(c->input_len>=P2P_MAX_LINE){
+                                    dead=1;
+                                    break;
+                                } c->input[c->input_len++]=b[j];
+                            }
+                        }
+                        if(c->output_len>c->output_pos || c->remaining>0) break;
                     }
                 }
-                if(!dead&&(events[i].events&EPOLLOUT)&&(c->output_pos<c->output_len||(c->tls_pending==2&&c->tls_want==2))) {
+                if(!dead && (events[i].events&EPOLLOUT) && (c->output_pos<c->output_len || (c->tls_pending==2 && c->tls_want==2))) {
                     while(c->output_pos<c->output_len) {
                         ssize_t sent=p2p_tls_write(c->ssl,c->output+c->output_pos,c->output_len-c->output_pos,&c->tls_want);
-                        if(sent==-2){c->tls_pending=2;break;}if(sent>0)c->tls_pending=0;
-                        if(sent>0)c->output_pos+=(size_t)sent;
-                        else{dead=1;break;}
+                        if(sent==-2){
+                            c->tls_pending=2;
+                            break;
+                        }
+                        if(sent>0) c->tls_pending=0;
+                        if(sent>0) c->output_pos+=(size_t)sent;
+                        else {
+                            dead=1;
+                            break;
+                        }
                     }
-                    if(c->output_pos==c->output_len)c->output_pos=c->output_len=0;
-                    if(!dead&&c->remaining>0&&c->output_len==0) {
+                    if (c->output_pos==c->output_len)
+                        c->output_pos=c->output_len=0;
+                    if(!dead && c->remaining>0 && c->output_len==0) {
                         size_t want=c->remaining>sizeof(c->output)?sizeof(c->output):(size_t)c->remaining;
                         ssize_t got=read(c->file_fd,c->output,want);
-                        if(got<0&&errno==EINTR)continue;
+                        if(got<0 && errno==EINTR)continue;
                         if(got<=0)dead=1;
-                        else {c->output_len=(size_t)got;c->output_pos=0;c->remaining-=(uint64_t)got;}
+                        else {
+                            c->output_len=(size_t)got;
+                            c->output_pos=0;
+                            c->remaining-=(uint64_t)got;
+                        }
                     }
-                    if(!dead&&c->remaining==0&&c->output_len==0) { close(c->file_fd);c->file_fd=-1; }
+                    if(!dead && c->remaining==0 && c->output_len==0) { 
+                        close(c->file_fd);
+                        c->file_fd=-1;
+                    }
                 }
-                if(dead)close_peer_client(epfd,c);else update_peer_interest(epfd,c);
+                if(dead)
+                    close_peer_client(epfd,c);
+                else update_peer_interest(epfd,c);
             }
         }
     }
-    close(epfd);close(listener);return -1;
+    close(epfd);
+    close(listener);
+    return -1;
 }
 
-static int tracker_announce(const char *host,uint16_t port,const char *name,
-                            const char *path,uint16_t peer_port,uint32_t chunk,
-                            SSL_CTX *client_ctx) {
-    struct stat st;char hash[P2P_HASH_HEX+1],line[P2P_MAX_LINE+1],reply[P2P_MAX_LINE+1];int fd,n;SSL *ssl=NULL;
-    if(stat(path,&st)!=0||!S_ISREG(st.st_mode)||p2p_sha256_file(path,hash)!=0)return -1;
-    fd=p2p_tls_client_connect(host,port,5000,client_ctx,&ssl);if(fd<0)return -1;
-    n=snprintf(line,sizeof(line),"ANNOUNCE %s %llu %s %u %u\n",name,
-               (unsigned long long)st.st_size,hash,(unsigned)peer_port,(unsigned)chunk);
-    if(n<0||(size_t)n>=sizeof(line)||p2p_tls_send_all(ssl,line,(size_t)n)!=0||p2p_tls_recv_line(ssl,reply,sizeof(reply))<0){SSL_free(ssl);close(fd);return -1;}
-    SSL_free(ssl);close(fd);return strcmp(reply,"OK")==0?0:-1;
+// анонс 
+static int tracker_announce(const char *host,uint16_t port,const char *name, const char *path,uint16_t peer_port,uint32_t chunk, SSL_CTX *client_ctx) {
+    struct stat st;
+    char hash[P2P_HASH_HEX+1], line[P2P_MAX_LINE+1], reply[P2P_MAX_LINE+1];
+    int fd,n;
+    SSL *ssl=NULL;
+    if (stat(path,&st)!=0 || !S_ISREG(st.st_mode) || p2p_sha256_file(path,hash)!=0) return -1;
+    fd=p2p_tls_client_connect(host,port,5000,client_ctx,&ssl);
+    if (fd<0) return -1;
+    n=snprintf(line,sizeof(line),"ANNOUNCE %s %llu %s %u %u\n",name, (unsigned long long)st.st_size,hash, (unsigned)peer_port, (unsigned)chunk);
+    if(n<0 || (size_t)n>=sizeof(line) || p2p_tls_send_all(ssl,line,(size_t)n)!=0 || p2p_tls_recv_line(ssl,reply,sizeof(reply))<0){
+        SSL_free(ssl);
+        close(fd);
+        return -1;
+    }
+    SSL_free(ssl); 
+    close(fd);
+    return strcmp(reply,"OK")==0?0:-1;
 }
 
-int peer_run(const char *tracker_host,uint16_t tracker_port,uint16_t listen_port,
-             const char *share_dir,uint32_t chunk_size,const char *cert,
-             const char *key,const char *ca_file) {
-    DIR *dir=opendir(share_dir);struct dirent *entry;int count=0;
-    SSL_CTX *server_ctx,*client_ctx;
-    if(chunk_size==0||chunk_size>1048576U){fprintf(stderr,"invalid chunk size\n");if(dir)closedir(dir);return 2;}
-    if(!dir){perror("share directory");return 1;}
-    server_ctx=p2p_tls_server_context(cert,key);client_ctx=p2p_tls_client_context(ca_file);
-    if(!server_ctx||!client_ctx){fprintf(stderr,"cannot initialize TLS; check certificate, key and CA files\n");if(dir)closedir(dir);SSL_CTX_free(server_ctx);SSL_CTX_free(client_ctx);return 1;}
+// запуск сидера
+int peer_run(const char *tracker_host,uint16_t tracker_port,uint16_t listen_port, const char *share_dir,uint32_t chunk_size,const char *cert, const char *key,
+const char *ca_file) {  
+    DIR *dir=opendir(share_dir);
+    struct dirent *entry;
+    int count=0;
+    SSL_CTX *server_ctx, *client_ctx;
+    if (chunk_size==0 || chunk_size>1048576U) { // проверка размера чанка
+        fprintf(stderr,"invalid chunk size\n");
+        if (dir) 
+            closedir(dir);
+        return 2;
+    }
+    if(!dir) {
+        perror("share directory");
+        return 1;
+    }
+    server_ctx=p2p_tls_server_context(cert,key); // создать серверный TLS-контекст
+    client_ctx=p2p_tls_client_context(ca_file); // создать клиентский TLS-контекст
+    if (!server_ctx || !client_ctx) {
+        fprintf(stderr,"cannot initialize TLS; check certificate, key and CA files\n");
+        if(dir) 
+            closedir(dir);
+        SSL_CTX_free(server_ctx);
+        SSL_CTX_free(client_ctx);
+        return 1;
+    }
     serving_chunk_size=chunk_size;
     while((entry=readdir(dir))!=NULL) {
-        char path[4096];struct stat st;
-        if(!p2p_valid_name(entry->d_name)||join_path(path,sizeof(path),share_dir,entry->d_name)!=0)continue;
-        if(lstat(path,&st)!=0||!S_ISREG(st.st_mode))continue;
-        if(tracker_announce(tracker_host,tracker_port,entry->d_name,path,listen_port,chunk_size,client_ctx)==0) {
-            fprintf(stderr,"announced %s (%llu bytes)\n",entry->d_name,(unsigned long long)st.st_size);++count;
+        char path[4096];
+        struct stat st;
+        if (!p2p_valid_name(entry->d_name) || join_path(path,sizeof(path),share_dir,entry->d_name)!=0) continue;
+        if (lstat(path,&st)!=0 || !S_ISREG(st.st_mode)) continue;
+        if (tracker_announce(tracker_host,tracker_port,entry->d_name,path,listen_port,chunk_size,client_ctx)==0) {
+            fprintf(stderr,"announced %s (%llu bytes)\n",entry->d_name,(unsigned long long)st.st_size);
+            ++count;
         } else fprintf(stderr,"could not announce %s\n",entry->d_name);
     }
     closedir(dir);
-    if(count==0)fprintf(stderr,"warning: no files announced; serving directory anyway\n");
-    if(peer_server(share_dir,listen_port,server_ctx)!=0){SSL_CTX_free(server_ctx);SSL_CTX_free(client_ctx);return 1;}
-    SSL_CTX_free(server_ctx);SSL_CTX_free(client_ctx);
+    if (count==0) fprintf(stderr,"warning: no files announced; serving directory anyway\n");
+    if (peer_server(share_dir,listen_port,server_ctx)!=0){
+        SSL_CTX_free(server_ctx);
+        SSL_CTX_free(client_ctx);
+        return 1;
+    }
+    SSL_CTX_free(server_ctx);
+    SSL_CTX_free(client_ctx);
     return 0;
 }
 
@@ -249,9 +366,8 @@ static int request_piece(const char *host,uint16_t port,const char *name,uint64_
     return 0;
 }
 
-int peer_download(const char *tracker_host,uint16_t tracker_port,uint16_t listen_port,
-                  const char *share_dir,const char *name,uint32_t chunk_size,
-                  const char *cert,const char *key,const char *ca_file) {
+int peer_download(const char *tracker_host,uint16_t tracker_port,uint16_t listen_port, const char *share_dir,const char *name,uint32_t chunk_size, const char *cert,
+const char *key,const char *ca_file) {
     char line[P2P_MAX_LINE+1], reply[P2P_MAX_LINE+1], target[4096], part[4096]={0};
     char *save=NULL,*word,*size_s,*hash,*count_s,*chunk_s;
     uint64_t size,count64,chunks,idx,chunk64;
@@ -262,46 +378,112 @@ int peer_download(const char *tracker_host,uint16_t tracker_port,uint16_t listen
     SSL *ssl=NULL;
     SSL_CTX *client_ctx=NULL,*server_ctx=NULL;
     char expected_hash[P2P_HASH_HEX+1],actual_hash[P2P_HASH_HEX+1];
-    if(!p2p_valid_name(name)||chunk_size==0||chunk_size>1048576U){fprintf(stderr,"invalid file name or chunk size\n");return 2;}
-    client_ctx=p2p_tls_client_context(ca_file);
-    if(!client_ctx){fprintf(stderr,"cannot load CA certificate\n");goto done;}
-    if(listen_port!=0){server_ctx=p2p_tls_server_context(cert,key);if(!server_ctx){fprintf(stderr,"cannot load TLS certificate/key\n");goto done;}}
-    fd=p2p_tls_client_connect(tracker_host,tracker_port,5000,client_ctx,&ssl);
-    if(fd<0){perror("tracker TLS connect");goto done;}
-    (void)snprintf(line,sizeof(line),"GET %s\n",name);
-    if(p2p_tls_send_all(ssl,line,strlen(line))!=0||p2p_tls_recv_line(ssl,reply,sizeof(reply))<0)goto done;
-    if(strcmp(reply,"NOFILE")==0){fprintf(stderr,"tracker: NOFILE\n");goto done;}
-    word=strtok_r(reply," ",&save);size_s=strtok_r(NULL," ",&save);hash=strtok_r(NULL," ",&save);count_s=strtok_r(NULL," ",&save);chunk_s=strtok_r(NULL," ",&save);
-    if(!word||strcmp(word,"FILE")!=0||!size_s||!hash||!count_s||!chunk_s||
-       p2p_parse_u64(size_s,&size)!=0||p2p_parse_u64(count_s,&count64)!=0||
-       count64>P2P_MAX_PEERS||strlen(hash)!=P2P_HASH_HEX||
-       p2p_parse_u64(chunk_s,&chunk64)!=0||chunk64==0||chunk64>1048576){fprintf(stderr,"bad tracker response\n");goto done;}
-    memcpy(expected_hash,hash,sizeof(expected_hash));chunk_size=(uint32_t)chunk64;serving_chunk_size=chunk_size;
-    for(i=0;i<(size_t)count64;++i){char *ip,*port_s;uint16_t p;
-        if(p2p_tls_recv_line(ssl,line,sizeof(line))<0)goto done;
-        save=NULL;ip=strtok_r(line," ",&save);port_s=strtok_r(NULL," ",&save);
-        if(!ip||!port_s||p2p_parse_port(port_s,&p)!=0||peer_count>=P2P_MAX_PEERS||strlen(ip)>=INET_ADDRSTRLEN)goto done;
-        (void)snprintf(ips[peer_count],sizeof(ips[peer_count]),"%s",ip);peers[peer_count++]=p;
+    if(!p2p_valid_name(name) || chunk_size==0 || chunk_size>1048576U){
+        fprintf(stderr,"invalid file name or chunk size\n");
+        return 2;
     }
-    SSL_free(ssl);ssl=NULL;close(fd);fd=-1;
-    if(size>(uint64_t)INT64_MAX){fprintf(stderr,"file is too large for this platform\n");goto done;}
-    if(peer_count==0&&size!=0){fprintf(stderr,"no active peers\n");goto done;}
-    if(join_path(target,sizeof(target),share_dir,name)!=0||
-       snprintf(part,sizeof(part),"%s/.%s.part",share_dir,name)>=(int)sizeof(part))goto done;
+    client_ctx=p2p_tls_client_context(ca_file);
+    if(!client_ctx){
+        fprintf(stderr,"cannot load CA certificate\n");
+        goto done;
+    }
+    if(listen_port!=0){
+        server_ctx=p2p_tls_server_context(cert,key);
+        if(!server_ctx){
+            fprintf(stderr,"cannot load TLS certificate/key\n");
+            goto done;
+        }}
+    fd=p2p_tls_client_connect(tracker_host,tracker_port,5000,client_ctx,&ssl);
+    if(fd<0){
+        perror("tracker TLS connect");
+        goto done;
+    }
+    (void)snprintf(line,sizeof(line),"GET %s\n",name);
+    if(p2p_tls_send_all(ssl,line,strlen(line))!=0 || p2p_tls_recv_line(ssl,reply,sizeof(reply))<0)
+        goto done;
+    if(strcmp(reply,"NOFILE")==0){
+        fprintf(stderr,"tracker: NOFILE\n");
+        goto done;
+    }
+    word=strtok_r(reply," ",&save);
+    size_s=strtok_r(NULL," ",&save);
+    hash=strtok_r(NULL," ",&save);
+    count_s=strtok_r(NULL," ",&save);
+    chunk_s=strtok_r(NULL," ",&save);
+    if(!word || strcmp(word,"FILE")!=0 || !size_s || !hash || !count_s || !chunk_s || p2p_parse_u64(size_s,&size)!=0 || p2p_parse_u64(count_s,&count64)!=0 ||
+       count64>P2P_MAX_PEERS || strlen(hash)!=P2P_HASH_HEX || p2p_parse_u64(chunk_s,&chunk64)!=0 || chunk64==0 || chunk64>1048576){
+        fprintf(stderr,"bad tracker response\n");
+        goto done;
+    }
+    memcpy(expected_hash,hash,sizeof(expected_hash));
+    chunk_size=(uint32_t)chunk64;
+    serving_chunk_size=chunk_size;
+    for(i=0;i<(size_t)count64;++i){
+        char *ip,*port_s;uint16_t p;
+        if(p2p_tls_recv_line(ssl,line,sizeof(line))<0) goto done;
+        save=NULL;
+        ip=strtok_r(line," ",&save);
+        port_s=strtok_r(NULL," ",&save);
+        if(!ip||!port_s || p2p_parse_port(port_s,&p)!=0 || peer_count>=P2P_MAX_PEERS || strlen(ip)>=INET_ADDRSTRLEN) goto done;
+        (void)snprintf(ips[peer_count],sizeof(ips[peer_count]),"%s",ip);
+        peers[peer_count++]=p;
+    }
+    SSL_free(ssl);
+    ssl=NULL;
+    close(fd);
+    fd=-1;
+    if (size>(uint64_t)INT64_MAX){
+        fprintf(stderr,"file is too large for this platform\n");
+        goto done;
+    }
+    if(peer_count==0&&size!=0){
+        fprintf(stderr,"no active peers\n");
+        goto done;
+    }
+    if(join_path(target,sizeof(target),share_dir,name)!=0 || snprintf(part,sizeof(part),"%s/.%s.part",share_dir,name)>=(int)sizeof(part)) goto done;
     part_fd=open(part,O_CREAT|O_TRUNC|O_RDWR|O_CLOEXEC,0600);
-    if(part_fd<0){perror("open part");goto done;}
-    if(ftruncate(part_fd,(off_t)size)!=0){perror("ftruncate");goto done;}
+    if(part_fd<0){
+        perror("open part");
+        goto done;
+    }
+    if(ftruncate(part_fd,(off_t)size)!=0){
+        perror("ftruncate");
+        goto done;
+    }
     chunks=size==0?0:(size+(uint64_t)chunk_size-1)/(uint64_t)chunk_size;
-    for(idx=0;idx<chunks;++idx){int ok=0;size_t k,round;
-        for(round=0;round<3&&!ok;++round)for(k=0;k<peer_count&&!ok;++k){size_t which=(size_t)((idx+(uint64_t)k+round)%peer_count);
-            if(request_piece(ips[which],peers[which],name,idx,chunk_size,part_fd,size,part,client_ctx)==0){ok=1;break;}}
-        if(!ok){fprintf(stderr,"failed to download piece %llu\n",(unsigned long long)idx);goto done;}
+    for(idx=0;idx<chunks;++idx){
+        int ok=0;
+        size_t k,round;
+        for(round=0;round<3&&!ok;++round)
+            for(k=0;k<peer_count&&!ok;++k){
+                size_t which=(size_t)((idx+(uint64_t)k+round)%peer_count);
+            if(request_piece(ips[which],peers[which],name,idx,chunk_size,part_fd,size,part,client_ctx)==0){
+                ok=1;
+                break;
+            }}
+        if(!ok){
+            fprintf(stderr,"failed to download piece %llu\n",(unsigned long long)idx);
+            goto done;
+        }
         fprintf(stderr,"downloaded piece %llu/%llu\n",(unsigned long long)(idx+1),(unsigned long long)chunks);
     }
-    if(fsync(part_fd)!=0){perror("fsync");goto done;}
-    if(close(part_fd)!=0){part_fd=-1;goto done;}part_fd=-1;
-    if(p2p_sha256_file(part,actual_hash)!=0||strcasecmp(expected_hash,actual_hash)!=0){fprintf(stderr,"SHA-256 mismatch; discarded %s\n",name);goto done;}
-    if(rename(part,target)!=0){perror("rename");goto done;}
+    if(fsync(part_fd)!=0){
+        perror("fsync");
+        goto done;
+    }
+    if(close(part_fd)!=0){
+        part_fd=-1;
+        goto done;
+    }
+    part_fd=-1;
+    if(p2p_sha256_file(part,actual_hash)!=0 || strcasecmp(expected_hash,actual_hash)!=0){
+        fprintf(stderr,"SHA-256 mismatch; discarded %s\n",name);
+        goto done;
+    }
+    if(rename(part,target)!=0){
+        perror("rename");
+        goto done;
+    }
     fprintf(stderr,"download complete: %s (TLS and SHA-256 verified)\n",target);
     if(listen_port!=0){
         if(tracker_announce(tracker_host,tracker_port,name,target,listen_port,chunk_size,client_ctx)!=0)
