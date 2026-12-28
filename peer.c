@@ -340,29 +340,77 @@ const char *ca_file) {
     return 0;
 }
 
-static int request_piece(const char *host,uint16_t port,const char *name,uint64_t index,
-                         uint32_t chunk,int out_fd,uint64_t expected_size,const char *part_path,
+static int request_piece(const char *host,uint16_t port,const char *name,uint64_t index, uint32_t chunk,int out_fd,uint64_t expected_size,const char *part_path,
                          SSL_CTX *client_ctx) {
-    int fd;char req[512],line[P2P_MAX_LINE+1],hash[P2P_HASH_HEX+1],actual[P2P_HASH_HEX+1];
-    char *save=NULL,*kind,*len_s,*hash_s;uint64_t length,offset=index*(uint64_t)chunk,expected_length;size_t left;
+    int fd;
+    char req[512], line[P2P_MAX_LINE+1], hash[P2P_HASH_HEX+1], actual[P2P_HASH_HEX+1];
+    char *save=NULL, *kind, *len_s, *hash_s;
+    uint64_t length, offset=index*(uint64_t)chunk, expected_length;
+    size_t left;
     { SSL *ssl=NULL;
-    fd=p2p_tls_client_connect(host,port,10000,client_ctx,&ssl);if(fd<0)return -1;
+    fd=p2p_tls_client_connect(host,port,10000,client_ctx,&ssl);
+      if(fd<0) return -1;
     (void)snprintf(req,sizeof(req),"PIECE %s %llu\n",name,(unsigned long long)index);
-    if(p2p_tls_send_all(ssl,req,strlen(req))!=0||p2p_tls_recv_line(ssl,line,sizeof(line))<0){SSL_free(ssl);close(fd);return -1;}
-    kind=strtok_r(line," ",&save);len_s=strtok_r(NULL," ",&save);hash_s=strtok_r(NULL," ",&save);
-    if(!kind||strcmp(kind,"DATA")!=0||!len_s||!hash_s||strlen(hash_s)!=P2P_HASH_HEX||p2p_parse_u64(len_s,&length)!=0){SSL_free(ssl);close(fd);return -1;}
-    if(offset>expected_size){SSL_free(ssl);close(fd);return -1;}
+    if(p2p_tls_send_all(ssl,req,strlen(req))!=0 || p2p_tls_recv_line(ssl,line,sizeof(line))<0){
+        SSL_free(ssl);
+        close(fd);
+        return -1;
+    }
+    kind=strtok_r(line," ",&save);
+    len_s=strtok_r(NULL," ",&save);
+    hash_s=strtok_r(NULL," ",&save);
+    if (!kind || strcmp(kind,"DATA")!=0 || !len_s || !hash_s || strlen(hash_s)!=P2P_HASH_HEX || p2p_parse_u64(len_s,&length)!=0){
+        SSL_free(ssl);
+        close(fd);
+        return -1;
+    }
+    if(offset>expected_size){
+        SSL_free(ssl);
+        close(fd);
+        return -1;
+    }
     expected_length=expected_size-offset;
     if(expected_length>chunk)expected_length=chunk;
-    if(length!=expected_length){SSL_free(ssl);close(fd);return -1;}
-    memcpy(hash,hash_s,P2P_HASH_HEX+1);left=(size_t)length;
-    if(lseek(out_fd,(off_t)offset,SEEK_SET)<0){SSL_free(ssl);close(fd);return -1;}
-    while(left>0){unsigned char buf[65536];size_t want=left>sizeof(buf)?sizeof(buf):left;int wanted=0;ssize_t got=p2p_tls_read(ssl,buf,want,&wanted);
-        if(got==-2){if(p2p_tls_wait(ssl,wanted,10000)==0)continue;SSL_free(ssl);close(fd);return -1;}
-        if(got<=0){SSL_free(ssl);close(fd);return -1;}
-        if(write_file_all(out_fd,buf,(size_t)got)!=0){SSL_free(ssl);close(fd);return -1;}left-=(size_t)got;}
-    SSL_free(ssl);close(fd); }
-    if(p2p_sha256_range(part_path,offset,(size_t)length,actual)!=0||strcasecmp(actual,hash)!=0)return -1;
+    if(length!=expected_length){
+        SSL_free(ssl);
+        close(fd);
+        return -1;
+    }
+    memcpy(hash,hash_s,P2P_HASH_HEX+1);
+      left=(size_t)length;
+    if (lseek(out_fd,(off_t)offset,SEEK_SET)<0){
+        SSL_free(ssl);
+        close(fd);
+        return -1;
+    }
+    while(left>0){
+        unsigned char buf[65536];
+        size_t want=left>sizeof(buf)?sizeof(buf):left;
+        int wanted=0;
+        ssize_t got=p2p_tls_read(ssl,buf,want,&wanted);
+        if(got==-2){
+            if(p2p_tls_wait(ssl,wanted,10000)==0)
+                continue;
+            SSL_free(ssl);
+            close(fd);
+            return -1;
+        }
+        if(got<=0){
+            SSL_free(ssl);
+            close(fd);
+            return -1;
+        }
+        if(write_file_all(out_fd,buf,(size_t)got)!=0){
+            SSL_free(ssl);
+            close(fd);
+            return -1;
+        }
+        left-=(size_t)got;
+    }
+    SSL_free(ssl);
+    close(fd);
+    }
+    if(p2p_sha256_range(part_path,offset,(size_t)length,actual)!=0 || strcasecmp(actual,hash)!=0) return -1;
     return 0;
 }
 
@@ -492,10 +540,11 @@ const char *key,const char *ca_file) {
         rc=peer_server(share_dir,listen_port,server_ctx)==0?0:1;
     }else rc=0;
 done:
-    if(ssl)SSL_free(ssl);
-    if(fd>=0)close(fd);
-    if(part_fd>=0)close(part_fd);
-    if(rc!=0&&part[0])unlink(part);
-    SSL_CTX_free(client_ctx);SSL_CTX_free(server_ctx);
+    if(ssl) SSL_free(ssl);
+    if(fd>=0) close(fd);
+    if(part_fd>=0) close(part_fd);
+    if(rc!=0&&part[0]) unlink(part);
+    SSL_CTX_free(client_ctx);
+    SSL_CTX_free(server_ctx);
     return rc;
 }
